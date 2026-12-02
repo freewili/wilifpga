@@ -108,9 +108,9 @@ def test_truncated_and_extended_files_are_caught(bitstream):
 
 def test_unknown_format_version_and_bad_magic(bitstream):
     blob = bytearray(ff.pack(header(), None, bitstream))
-    blob[8] = 2
+    blob[8] = 3
     struct.pack_into("<I", blob, 252, zlib.crc32(bytes(blob[:252])))
-    with pytest.raises(ff.FormatError, match="format_version 2"):
+    with pytest.raises(ff.FormatError, match="format_version 3"):
         ff.unpack(bytes(blob))
     with pytest.raises(ff.FormatError, match="magic"):
         ff.unpack(bitstream)

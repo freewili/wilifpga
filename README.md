@@ -33,6 +33,18 @@ tools/fwfpga restore                  # back to the stock gateware
 Windows: `tools\fwfpga`. Tutorials start at
 [`docs/learn/01-first-bitfile.md`](docs/learn/01-first-bitfile.md).
 
+## Optional compression
+
+```sh
+tools/fwfpga build hello_blink --compression auto
+```
+
+RLE reduces SD storage and USB upload size. It requires MAIN firmware with
+`.fwfpga` format-2 support. Older firmware rejects compressed files; the default
+`--compression none` keeps writing format-1 files. `auto` compresses only when
+smaller, while `rle` forces compression. The FPGA receives the same expanded
+bytes. See [the format and validation rules](docs/fwfpga-format.md#rle-compression-format-2).
+
 ## Designs
 
 | Design | What it shows |
