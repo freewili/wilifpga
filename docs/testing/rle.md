@@ -146,7 +146,7 @@ installed through the fused loader.
 | container | 105678 bytes | 19340 bytes |
 | stored payload | 104090 bytes | 17752 bytes |
 | upload to the SD card | 0.88 s | 0.20 s |
-| load time reported by `h\l` | 329 and 333 ms | 251, 252 and 252 ms |
+| load time reported by `h\f\l` | 329 and 333 ms | 251, 252 and 252 ms |
 
 The five loads (raw, RLE, RLE, raw, RLE), the ID block, arm and register
 checks, the zone-6 power-cycle reload, the four malformed files (each refused
