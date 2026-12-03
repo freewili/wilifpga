@@ -132,3 +132,31 @@ No scope or logic analyzer was used. This verifies container decoding,
 configuration, register behavior and recovery on this board; it does not
 measure electrical contention, transient header levels or SPI signal timing.
 The profile disabled all header signals during the test design's operation.
+
+## Second run: Windows host, FX0103, firmware rebased on main (2026-12-03)
+
+The same sequence was repeated from a Windows 11 host with the containers
+built there (oss-cad-suite 2026-10-31), on board FX0103. MAIN was built from
+firmware `main` at `acff41ba` with the RLE commit on top (UF2 SHA-256
+`623a589b8a6f522d16733410f4be63ad0c0b3e7a14b4fc63d29fe1e7199e2e60`) and
+installed through the fused loader.
+
+| | raw (format 1) | RLE (format 2) |
+|---|---|---|
+| container | 105678 bytes | 19340 bytes |
+| stored payload | 104090 bytes | 17752 bytes |
+| upload to the SD card | 0.88 s | 0.20 s |
+| load time reported by `h\l` | 329 and 333 ms | 251, 252 and 252 ms |
+
+The five loads (raw, RLE, RLE, raw, RLE), the ID block, arm and register
+checks, the zone-6 power-cycle reload, the four malformed files (each refused
+with `bitstream-crc`, stock restored, then a good RLE load), the final restore
+and the removal of the six test files all passed.
+
+Two differences from the first run. This build of rle_verify stores 17752
+bytes where the first stored 17313: the place-and-route result differs
+between the two hosts. And FX0103's stock direction bytes read `00 00`, not
+`6D 01`; they follow the board's saved IO direction settings, so the run
+compared them with the value read before the first load instead.
+
+The same limits apply: no scope or logic analyzer was used.
