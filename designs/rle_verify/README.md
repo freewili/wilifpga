@@ -4,24 +4,27 @@ Register-only fixture for comparing raw format-1 and RLE format-2 containers.
 All ten header signals are `OFF`; the core never enables an external output.
 It uses the shared shell and design ID 10, version 001.
 
-| Registers | Behavior |
-| --- | --- |
-| 0x10–0x17 | Eight read/write bytes, reset to zero |
-| 0x18 | Number of writes to the eight-byte window, modulo 256 |
-| 0x19 | Number of reads of register 0x17, modulo 256 |
-| 0x1A | XOR of the eight bytes |
+## What you learn
 
-Build and simulate:
+How the same design travels as a raw container and as an RLE container:
+compression changes only how the bitstream is stored in the `.fwfpga` file.
+The expanded image, its checksums and the fabric ID block are identical, so
+the board answers the same either way.
+
+## Build & load
 
 ```sh
 tools/fwfpga lint rle_verify
 tools/fwfpga sim rle_verify
 tools/fwfpga build rle_verify --freq 37.5 --compression rle
+tools/fwfpga install rle_verify
+tools/fwfpga load rle_verify
 ```
 
 The 37.5 MHz timing target covers the shortest cycle of the 31.25 MHz clock.
-Compression changes only the container representation; the expanded image and
-its fabric ID are identical to the raw container.
+Leave out `--compression rle` (or pass `--compression none`) for the raw
+container. An RLE container needs MAIN firmware that reads format 2; older
+firmware refuses it.
 
 ## Verify
 
@@ -34,3 +37,17 @@ Full hardware results are recorded in [RLE testing](../../docs/testing/rle.md).
 No electrical measurement is implied by successful register checks. The
 board's transient behavior during configuration still applies; see
 [IO direction](../../docs/io-direction.md).
+
+## Pins used
+
+None. Every header signal is `OFF`: the FPGA drives no header pin and no
+RP2350 pin, and the design is reached through its registers only.
+
+## Registers
+
+| addr | R/W | contents |
+|---|---|---|
+| 0x10-0x17 | RW | eight scratch bytes, reset to zero |
+| 0x18 | R | number of writes into 0x10-0x17 (mod 256) |
+| 0x19 | R | number of host reads of 0x17 (mod 256) |
+| 0x1A | R | XOR of the eight bytes |
