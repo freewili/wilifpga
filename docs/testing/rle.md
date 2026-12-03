@@ -1,12 +1,13 @@
 # RLE verification — 2026-12-02
 
-Optional format-2 compression was checked on the host. No FPGA was configured
-and no board firmware was changed during these tests.
+Optional format-2 compression passed host checks and hardware loading on a
+FreeWili 2 (FX0106). MAIN was updated through its fused UF2 loader. The FPGA
+was restored to stock gateware after the tests; MAIN retains RLE support.
 
 ## Measured example payloads
 
 Existing iCE40 bitstream images were compressed and expanded byte-for-byte.
-These measurements are payload sizes; a container adds its 256-byte header and
+These host measurements are payload sizes; a container adds its 256-byte header and
 optional manifest.
 
 | Image | Raw bytes | RLE bytes | Saved |
@@ -30,7 +31,7 @@ was created for host testing; these are not hardware-validated install images.
 
 ## Automated coverage
 
-`python -m pytest tools/tests tests`: **179 passed** on macOS arm64 with Python
+`python -m pytest tools/tests tests`: **182 passed** on macOS arm64 with Python
 3.13.15 and Apple Clang 21. The C decoder tests ran with address and undefined-
 behavior sanitizers. Tests cover:
 
@@ -55,8 +56,79 @@ Run `tools/rle_benchmark.py` on `.bin` or `.fwfpga` files for sizes and exact
 round trips. Use `--compression auto` with `tools/fwfpga build` or
 `tools/pack_fwfpga.py`; run `tools/check_container.py` on the result.
 
-No FPGA synthesis was repeated for these measurements. Hardware loading,
-CDONE, register/ID checks, SPI timing and actual upload/load speed remain
-unverified for this change. MAIN must include format-2 support before loading
-compressed containers. Existing firmware can continue using the default
-uncompressed output.
+The five host images above were not synthesized again or installed. The
+separate `rle_verify` design below was synthesized and exercised on hardware.
+MAIN must include format-2 support before loading compressed containers.
+Existing firmware can continue using the default uncompressed output.
+
+
+## Hardware result — FX0106
+
+The register-only [rle_verify](../../designs/rle_verify/README.md) design uses
+ID 10/version 001, IO_BUFFER, a 31.25 MHz clock and all ten header modes `OFF`.
+The pinned 2026-10-31 toolchain passed lint, simulation, netlist pad validation
+and place-and-route at a 37.5 MHz requirement (43.25 MHz achieved). This
+requirement covers the shortest cycle of the board's 31.25 MHz clock.
+
+The tested MAIN build includes the RLE decoder, firmware revision `1d67a09d`.
+Its UF2 SHA-256 is
+`30104317e7ffe4620fcf21e119901242814124d8056e2520598f46f7c4c185b5`.
+It was copied through `FW2Main FBL` (loader v1.1, FW2 rev1); USB serial
+returned and the stock baseline passed. The first register reads before the
+update failed until zone 6 was explicitly enabled with `h\p\s 6 1`.
+
+Both representations contain exactly the same synthesized image and metadata.
+
+| Measurement | Raw format 1 | RLE format 2 |
+| --- | ---: | ---: |
+| Payload bytes | 104,090 | 17,313 |
+| Container bytes, including manifest | 105,700 | 18,923 |
+| USB upload, one sample | 0.643 s | 0.269 s |
+| Reported load time | 330, 322 ms | 246, 246, 246 ms |
+
+Payload savings were **83.37%** (82.10% for the whole container). These are
+small-sample measurements on one board/card, not a general speed guarantee.
+The load order was raw, RLE, RLE, raw, RLE. Each load reset the user registers,
+then passed the same checks. Representative replies (payloads quoted exactly):
+
+```text
+h\f\l "/fpga/rle-test-raw.fwfpga" -> 10 1 1 330
+h\f\l "/fpga/rle-test-rle.fwfpga" -> 10 1 1 246
+h\f\s -> file 1 1 10 1 01 31244914 36DB6DB6 rle_verify 246 - -
+h\f\r 70 16 -> 46 57 32 46 01 0A 00 01 00 01 00 B6 6D DB 36 58
+h\f\r 02 2 -> 00 00
+h\f\r 0F 1 -> 01
+h\f\r 10 8 -> 00 00 00 00 00 00 00 00
+h\f\w 10 00 01 55 AA 7F 80 FE FF -> Ok
+h\f\r 10 8 -> 00 01 55 AA 7F 80 FE FF
+h\f\r 18 1 -> 08
+h\f\r 1A 1 -> 00
+```
+
+The complete 16-byte fabric ID matched the generated ID, including checksum,
+clock and profile. Status reported CDONE=1, armed=1, error `-`, contention `-`.
+Turning zone 6 off and back on automatically reloaded the last RLE file;
+ID, arm, reset-register and read/write checks passed again.
+
+Four malformed format-2 files were uploaded directly for decoder testing:
+a repeat token missing its value, an incomplete literal packet, an extra
+packet after the expanded image, and corrupted expanded data. Their headers
+had valid CRCs and exact stored lengths. Each load failed with `bitstream-crc`,
+then status reported:
+
+```text
+stock 0 1 0 0 00 31244914 00000000 - 201 bitstream-crc -
+```
+
+The stock direction bytes were `6D 01` after every rejection. A valid RLE
+reload and register check succeeded after each failure.
+
+Finally `h\f\t` returned `Ok`, status was
+`stock 0 1 0 0 00 31244914 00000000 - 201 - -`, direction bytes were `6D 01`,
+and the ID block was sixteen zero bytes. All six test files were removed from
+the card. Stock FPGA operation was restored; the updated MAIN firmware remains.
+
+No scope or logic analyzer was used. This verifies container decoding,
+configuration, register behavior and recovery on this board; it does not
+measure electrical contention, transient header levels or SPI signal timing.
+The profile disabled all header signals during the test design's operation.

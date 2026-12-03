@@ -1,0 +1,24 @@
+[design]
+name          = "rle_verify"
+description   = "RLE verification: eight registers and counters, all header signals OFF"
+version       = "001"
+design_id     = 10
+kind          = "user"
+clock_hz      = 31250000
+capabilities  = ["IO_BUFFER"]
+repository    = "wilifpga"
+
+# One mode per header signal (docs/fwfpga-format.md): PASS_OUT PASS_IN FPGA_OUT
+# FPGA_IN LINK_RP2F LINK_F2RP OFF. The shell, the ID block and the .fwfpga
+# header are all generated from this table.
+[io_profile]
+spi_miso = "OFF"
+spi_cs   = "OFF"
+spi_sclk = "OFF"
+spi_mosi = "OFF"
+uart_tx  = "OFF"
+uart_rx  = "OFF"
+uart_cts = "OFF"
+uart_rts = "OFF"
+gpio26   = "OFF"
+gpio27   = "OFF"
