@@ -2,6 +2,10 @@
  * chunk sizes and deliberate source failures. Output bytes go to stdout. */
 #include <stdio.h>
 #include <stdlib.h>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 #include "fw2_rle.h"
 
 typedef struct { FILE *f; long budget; } source;
@@ -15,6 +19,10 @@ static bool read_exact(void *ctx, uint8_t *out, size_t n) {
 }
 int main(int argc, char **argv) {
     if (argc != 6) return 2;
+#ifdef _WIN32
+    /* stdout carries the decoded bytes: no newline translation. */
+    if (_setmode(_fileno(stdout), _O_BINARY) == -1) return 2;
+#endif
     source src = {fopen(argv[1], "rb"), strtol(argv[5], NULL, 10)};
     if (!src.f) return 2;
     fw2_rle_decoder state;
