@@ -129,11 +129,11 @@ final XOR 0xFFFFFFFF).
 | offset | size | field | notes |
 |---|---|---|---|
 | 0 | 8 | magic | `"FW2FPGA\0"` |
-| 8 | 1 | format_version | 1; unknown values are rejected, never guessed |
+| 8 | 1 | format_version | 1 (raw) or 2 (RLE); unknown values are rejected |
 | 9 | 1 | contract_version | 1; the ID block contract the design was built to |
 | 10 | 2 | header_len | 256 |
 | 12 | 4 | manifest_len | JSON blob length, may be 0 |
-| 16 | 4 | bitstream_len | |
+| 16 | 4 | bitstream_len | expanded length, including in format 2 |
 | 20 | 4 | bitstream_crc32 | zlib CRC-32 of the bitstream |
 | 24 | 32 | bitstream_sha256 | |
 | 56 | 32 | name | ASCII, NUL padded, <= 31 chars |
@@ -144,12 +144,13 @@ final XOR 0xFFFFFFFF).
 | 221 | 1 | clock_code | 0..3 |
 | 222 | 4 | io_profile | same encoding as the ID block |
 | 226 | 1 | kind | 0 = user design, 1 = stock passthrough |
-| 227 | 25 | reserved | zero |
+| 227 | 25 | encoding/reserved | all zero in format 1; see format 2 below |
 | 252 | 4 | header_crc32 | zlib CRC-32 over bytes 0..251 |
 | 256 | manifest_len | manifest | host-only JSON |
 | ... | bitstream_len | bitstream | iCE40 image; `7E AA 99 7E` within its first 64 bytes |
 
-The file length must equal `256 + manifest_len + bitstream_len` exactly.
+For format 1 the file length must equal `256 + manifest_len + bitstream_len` exactly.
+For format 2 it must equal `256 + manifest_len + stored_len` exactly.
 
 ### Manifest
 
@@ -165,9 +166,9 @@ it. `--no-manifest` writes none.
 Run after `fwfpga build` and before `fwfpga install`: magic, known
 `format_version`, header CRC, exact file length, bitstream CRC-32 and SHA-256,
 contract version, kind in {0, 1}, stock <-> 0xFFFF rule, version <= 999,
-reserved bytes zero, non-empty name and description, decodable profile (no
+unused reserved bytes zero, non-empty name and description, decodable profile (no
 code 7, bits 30/31 clear), known capability bits and clock code, iCE40
-preamble, bitstream size 100 KB..1 MB (`--allow-size` for tests), manifest is
+preamble, expanded bitstream size 100 KiB..1 MiB (`--allow-size` for tests), manifest is
 JSON, and -- given `--design` or a matching `designs/<name>/design.toml` --
 name, description, design_id, version, capabilities, clock_code, io_profile,
 kind and contract_version all equal the `design.toml`. Each check is a test in
@@ -189,3 +190,67 @@ offsets, `fw2_crc32_update()` (table driven, zlib compatible),
 firmware can name it when it restores stock. Copy the file into the firmware
 tree unchanged; regenerate with `py -3 tools/gen_fwfpga_format_h.py` and verify
 with `--check`.
+
+## RLE compression (format 2)
+
+Compression is optional; existing build commands still generate raw format-1
+containers. Use `fwfpga build <design> --compression auto` to compress only when
+smaller, `--compression rle` to force RLE, or `--compression none` for older
+firmware. `pack_fwfpga.py` accepts the same option when packing an existing
+`.bin`. Inspect and install validate either format automatically.
+
+A compressed file needs MAIN firmware with format-2 support. Older firmware
+rejects its version before configuring the FPGA. New firmware continues to
+load format 1. GUI applications with a format-1-only importer also need an
+update before importing format 2; this option belongs to the BSP CLI.
+
+The header stays 256 bytes. All existing metadata offsets and the FPGA ID-block
+contract remain unchanged. The former reserved region has these format-2 fields:
+
+| Offset | Bytes | Meaning |
+| --- | --- | --- |
+| 227 | 1 | Compression codec: 1 = byte RLE; other values are rejected |
+| 228 | 4 | `stored_len`, little-endian: encoded payload length |
+| 232 | 20 | Reserved, all zero |
+
+`bitstream_len`, `bitstream_crc32`, and `bitstream_sha256` always describe the
+**expanded original bytes**. The 100 KiB..1 MiB image limit applies after
+expansion. Stored size is positive and at most 1 MiB + 8192 bytes (worst-case
+literal-packet overhead). The header CRC covers the encoding fields too.
+
+Each packet begins with one token byte:
+
+| Token | Packet |
+| --- | --- |
+| 0..127 | Followed by `token + 1` literal bytes (1..128) |
+| 128..255 | Followed by one byte, repeated `(token & 127) + 3` times (3..130) |
+
+Examples: `02 41 42 43` expands to `ABC`; `80 00` expands to three zero bytes;
+`FF FF` expands to 130 bytes of `FF`. There is no terminator, padding, or escape
+value. Runs may use any repeated byte, including zero and `FF`.
+
+The firmware decoder uses bounded buffers instead of allocating the full
+expanded image. It rejects truncated packets, unknown codecs, extra encoded
+bytes, length overruns and underruns. The firmware preflights the decoded
+preamble and CRC before resetting the FPGA, and checks the CRC again while
+streaming to SPI. The host checks both CRC and SHA-256. Hardware ID/profile
+checks and output arming still happen after configuration as before.
+
+This reduces file size and upload traffic; the FPGA still receives the full
+expanded bitstream, so SPI configuration traffic is unchanged.
+
+### Example checks
+
+```sh
+python tools/rle_benchmark.py build/designs/hello_blink/hello_blink.bin
+python tools/pack_fwfpga.py designs/hello_blink \
+    build/designs/hello_blink/hello_blink.bin --compression auto -o hello_blink-rle.fwfpga
+python tools/check_container.py hello_blink-rle.fwfpga --design designs/hello_blink
+python -m pytest tools/tests tests
+```
+
+`rle_benchmark.py` accepts one or more `.bin` or `.fwfpga` files and reports
+raw size, RLE size, percentage saved, and an exact-byte round-trip result.
+It does not install or load an image. Host tests also exercise the shared C
+decoder across output-buffer boundaries and malformed input, with address and
+undefined-behavior sanitizers where the compiler supports them.

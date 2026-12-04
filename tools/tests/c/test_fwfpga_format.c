@@ -10,6 +10,17 @@
 #include <stdlib.h>
 
 #include "fw2_fwfpga_format.h"
+#include "../../../firmware/fw2_rle.h"
+
+typedef struct { const uint8_t *data; size_t left; } source;
+static bool read_exact(void *ctx, uint8_t *out, size_t n) {
+    source *s = (source *)ctx;
+    if (n > s->left) return false;
+    memcpy(out, s->data, n);
+    s->data += n;
+    s->left -= n;
+    return true;
+}
 
 static uint32_t crc32_via_pointer(uint32_t crc, const uint8_t *data, size_t len) {
     /* Stands in for the firmware's own CRC routine: must agree with the built-in. */
@@ -62,11 +73,32 @@ int main(int argc, char **argv) {
     printf("mode_spi_miso=%u\n", (unsigned)FW2_IOP_MODE(h.io_profile, FW2_SIG_SPI_MISO));
 
     long payload = size - (long)FW2_FWFPGA_HEADER_LEN;
-    int lengths_ok = payload == (long)h.manifest_len + (long)h.bitstream_len;
+    int lengths_ok = payload == (long)h.manifest_len + (long)fw2_fwfpga_stored_len(&h);
     printf("lengths_ok=%d\n", lengths_ok);
-    if (lengths_ok) {
+    if (lengths_ok && valid_builtin && !reason) {
         const uint8_t *bits = blob + FW2_FWFPGA_HEADER_LEN + h.manifest_len;
         uint32_t crc = 0;
+        uint8_t *decoded = NULL;
+        if (h.format_version == FW2_FWFPGA_RLE_FORMAT_VERSION) {
+            decoded = (uint8_t *)malloc(h.bitstream_len);
+            if (!decoded) return 2;
+            fw2_rle_decoder state;
+            fw2_rle_init(&state, fw2_fwfpga_stored_len(&h), h.bitstream_len);
+            source src = {bits, fw2_fwfpga_stored_len(&h)};
+            size_t off = 0, got;
+            bool ok = true;
+            while (off < h.bitstream_len) {
+                size_t cap = h.bitstream_len - off;
+                if (cap > 1024) cap = 1024;
+                if (!fw2_rle_read(&state, read_exact, &src, decoded + off, cap, &got) || !got) {
+                    ok = false; break;
+                }
+                off += got;
+            }
+            printf("decode_ok=%d\n", ok ? 1 : 0);
+            if (!ok) { free(decoded); free(blob); return 0; }
+            bits = decoded;
+        }
         /* chunked, as the firmware streams it from SD */
         for (uint32_t off = 0; off < h.bitstream_len; off += 4096) {
             uint32_t n = h.bitstream_len - off < 4096 ? h.bitstream_len - off : 4096;
@@ -74,6 +106,7 @@ int main(int argc, char **argv) {
         }
         printf("bitstream_crc_ok=%d\n", crc == h.bitstream_crc32 ? 1 : 0);
         printf("preamble_ok=%d\n", fw2_ice40_has_preamble(bits, h.bitstream_len) ? 1 : 0);
+        free(decoded);
     }
 
     uint8_t idblk[FW2_IDBLK_LEN];

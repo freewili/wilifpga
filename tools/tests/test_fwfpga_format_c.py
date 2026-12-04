@@ -64,9 +64,10 @@ def run(binary, path):
     return out
 
 
-def test_c_parses_python_container(binary, tmp_path, bitstream):
+@pytest.mark.parametrize("compression", ["none", "rle", "auto"])
+def test_c_parses_python_container(binary, tmp_path, bitstream, compression):
     d = dt.from_dict(tomllib.loads(GOOD_TOML))
-    blob = pk.pack_design(d, bitstream, pk.build_manifest(d, timestamp="t"))
+    blob = pk.pack_design(d, bitstream, pk.build_manifest(d, timestamp="t"), compression=compression)
     f = tmp_path / "x.fwfpga"
     f.write_bytes(blob)
     out = run(binary, f)

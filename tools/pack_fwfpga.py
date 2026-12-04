@@ -70,10 +70,10 @@ def check_bitstream(bitstream, allow_size=False):
                         "(--allow-size to override, tests only)")
 
 
-def pack_design(design, bitstream, manifest=None, allow_size=False):
+def pack_design(design, bitstream, manifest=None, allow_size=False, compression="none"):
     """Design + bitstream bytes (+ manifest dict or None) -> container bytes, validated."""
     check_bitstream(bitstream, allow_size)
-    blob = ff.pack(header_from_design(design), manifest, bitstream)
+    blob = ff.pack(header_from_design(design), manifest, bitstream, compression=compression)
     ff.validate(blob, size_bounds=not allow_size)
     return blob
 
@@ -86,6 +86,8 @@ def main(argv=None):
     p.add_argument("-o", "--out", help="output .fwfpga (default: next to the .bin, named <design name>.fwfpga)")
     p.add_argument("--manifest", help="JSON file merged into the manifest")
     p.add_argument("--no-manifest", action="store_true", help="manifest_len = 0")
+    p.add_argument("--compression", choices=("none", "auto", "rle"), default="none",
+                   help="RLE requires format-v2 firmware; auto uses RLE only when smaller (default: none)")
     p.add_argument("--tool-versions", help="JSON object of tool -> version for the manifest")
     p.add_argument("--allow-size", action="store_true", help="skip the 100 KB..1 MB bitstream bound (tests)")
     a = p.parse_args(argv)
@@ -98,15 +100,16 @@ def main(argv=None):
             extra = json.loads(Path(a.manifest).read_text(encoding="utf-8")) if a.manifest else None
             tools = json.loads(a.tool_versions) if a.tool_versions else None
             manifest = build_manifest(design, extra, tools)
-        blob = pack_design(design, bitstream, manifest, a.allow_size)
+        blob = pack_design(design, bitstream, manifest, a.allow_size, a.compression)
     except (design_toml.DesignError, ff.FormatError, PackError, OSError, json.JSONDecodeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     out = Path(a.out) if a.out else Path(a.bitstream).with_name(design.name + ".fwfpga")
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_bytes(blob)
-    print(f"wrote {out} ({len(blob)} bytes: header 256 + manifest {len(blob) - 256 - len(bitstream)} "
-          f"+ bitstream {len(bitstream)})")
+    h = ff.Header.from_bytes(blob)
+    print(f"wrote {out} ({len(blob)} bytes: header 256 + manifest {h.manifest_len} "
+          f"+ stored {h.stored_len}; expanded {h.bitstream_len}, {h.compression})")
     return 0
 
 

@@ -23,6 +23,7 @@ extern "C" {
 #define FW2_FWFPGA_MAGIC_BYTES { 0x46, 0x57, 0x32, 0x46, 0x50, 0x47, 0x41, 0x00 }   /* "FW2FPGA\0" */
 #define FW2_FWFPGA_MAGIC_LEN 8
 #define FW2_FWFPGA_FORMAT_VERSION 1u
+#define FW2_FWFPGA_RLE_FORMAT_VERSION 2u
 #define FW2_FWFPGA_CONTRACT_VERSION 1u
 #define FW2_FWFPGA_HEADER_LEN 256u
 #define FW2_FWFPGA_HEADER_CRC_SPAN 252u   /* header_crc32 covers bytes 0..251 */
@@ -283,12 +284,18 @@ static inline void fw2_fwfpga_header_parse(const uint8_t *raw, fw2_fwfpga_header
 static inline bool fw2_fwfpga_header_valid(const uint8_t *raw256, fw2_crc32_fn crc32) {
     static const uint8_t magic[FW2_FWFPGA_MAGIC_LEN] = FW2_FWFPGA_MAGIC_BYTES;
     if (memcmp(raw256, magic, FW2_FWFPGA_MAGIC_LEN) != 0) return false;
-    if (raw256[FW2_FWFPGA_OFF_FORMAT_VERSION] != FW2_FWFPGA_FORMAT_VERSION) return false;
+    if (raw256[FW2_FWFPGA_OFF_FORMAT_VERSION] != FW2_FWFPGA_FORMAT_VERSION &&
+        raw256[FW2_FWFPGA_OFF_FORMAT_VERSION] != FW2_FWFPGA_RLE_FORMAT_VERSION) return false;
     if (fw2_rd16(raw256 + FW2_FWFPGA_OFF_HEADER_LEN) != FW2_FWFPGA_HEADER_LEN) return false;
     uint32_t want = fw2_rd32(raw256 + FW2_FWFPGA_OFF_HEADER_CRC32);
     uint32_t got = crc32 ? crc32(0, raw256, FW2_FWFPGA_HEADER_CRC_SPAN)
                          : fw2_crc32_update(0, raw256, FW2_FWFPGA_HEADER_CRC_SPAN);
     return want == got;
+}
+
+/* v2: reserved[0] = RLE codec 1; reserved[1..4] = stored length LE. */
+static inline uint32_t fw2_fwfpga_stored_len(const fw2_fwfpga_header_t *h) {
+    return h->format_version == FW2_FWFPGA_RLE_FORMAT_VERSION ? fw2_rd32(h->reserved + 1) : h->bitstream_len;
 }
 
 /* Field-level sanity after fw2_fwfpga_header_valid(): contract version, kind/design_id rules,
@@ -304,7 +311,14 @@ static inline const char *fw2_fwfpga_header_check_fields(const fw2_fwfpga_header
     if (h->io_profile & ~FW2_IOP_MASK) return "io_profile high bits";
     for (uint32_t s = 0; s < FW2_SIG_COUNT; s++)
         if (FW2_IOP_MODE(h->io_profile, s) == FW2_IOP_INVALID) return "io_profile mode 7";
-    for (size_t i = 0; i < FW2_FWFPGA_RESERVED_LEN; i++) if (h->reserved[i]) return "reserved";
+    size_t reserved_start = 0;
+    if (h->format_version == FW2_FWFPGA_RLE_FORMAT_VERSION) {
+        if (h->reserved[0] != 1) return "compression";
+        uint32_t stored = fw2_fwfpga_stored_len(h);
+        if (!stored || stored > FW2_FWFPGA_BITSTREAM_MAX + (FW2_FWFPGA_BITSTREAM_MAX + 127u) / 128u) return "stored_len";
+        reserved_start = 5;
+    } else if (h->format_version != FW2_FWFPGA_FORMAT_VERSION) return "format_version";
+    for (size_t i = reserved_start; i < FW2_FWFPGA_RESERVED_LEN; i++) if (h->reserved[i]) return "reserved";
     if (h->name[0] == 0) return "name";
     if (h->name[FW2_FWFPGA_NAME_LEN - 1] != 0) return "name not terminated";
     if (h->description[FW2_FWFPGA_DESCRIPTION_LEN - 1] != 0) return "description not terminated";

@@ -473,7 +473,7 @@ def cmd_build(args, repo):
     runner.run(icepack_command(runner, repo, design, bdir))
     out = bdir / f"{design.name}.fwfpga"
     if args.print:
-        print(f"# pack {repo.rel(bdir / (design.name + '.bin'))} + design.toml -> {repo.rel(out)}; check_container; "
+        print(f"# pack {repo.rel(bdir / (design.name + '.bin'))} + design.toml -> {repo.rel(out)}; compression={args.compression}; check_container; "
               f"fail if Fmax < {freq:g} MHz")
         return 0
     report = json.loads((bdir / "report.json").read_text(encoding="utf-8"))
@@ -486,14 +486,15 @@ def cmd_build(args, repo):
                   "utilization": {k: v for k, v in (report.get("utilization") or {}).items() if v.get("used")},
                   "top": top},
     }, tool_versions=tools)
-    blob = pack_fwfpga.pack_design(design, bitstream, manifest)
+    blob = pack_fwfpga.pack_design(design, bitstream, manifest, compression=args.compression)
     header, errors, _ = check_container.check(blob, design)
     if errors:
         for e in errors:
             print(f"FAIL: {e}", file=sys.stderr)
         raise CliError("check_container failed on the freshly packed container")
     out.write_bytes(blob)
-    print(f"wrote {repo.rel(out)} ({len(blob)} bytes, bitstream {len(bitstream)}); "
+    print(f"wrote {repo.rel(out)} ({len(blob)} bytes, bitstream {len(bitstream)}, "
+          f"stored {header.stored_len}, {header.compression}); "
           f"{iop.summary(design.io_profile)}")
     if not timing_ok:
         if design.is_stock:
@@ -1287,6 +1288,8 @@ def build_parser():
     s = sub.add_parser("build", help="synth + place/route + timing + pack")
     s.add_argument("design")
     s.add_argument("--freq", type=float, help="nextpnr --freq in MHz (default: design.toml clock_hz)")
+    s.add_argument("--compression", choices=("none", "auto", "rle"), default="none",
+                   help="RLE requires format-v2 firmware; auto compresses only when smaller")
     s.set_defaults(fn=cmd_build)
 
     s = sub.add_parser("lint", help="verilator --lint-only -Wall")

@@ -7,7 +7,7 @@ Layout (docs/fwfpga-format.md), little-endian, 256-byte header:
 
     off  size  field
     0    8     magic            "FW2FPGA\\0"
-    8    1     format_version   1
+    8    1     format_version   1 (raw), 2 (RLE)
     9    1     contract_version 1 (ID block contract the design was built to)
     10   2     header_len       256
     12   4     manifest_len     JSON blob length (may be 0)
@@ -22,7 +22,7 @@ Layout (docs/fwfpga-format.md), little-endian, 256-byte header:
     221  1     clock_code       0=31.25 MHz 1=12.5 2=25 3=48
     222  4     io_profile       10 x 3-bit, packed (tools/profile.py)
     226  1     kind             0 = user design, 1 = stock passthrough
-    227  25    reserved         zero
+    227  25    reserved         v1: zero; v2: codec=1, stored_len LE32, 20 zero bytes
     252  4     header_crc32     zlib CRC-32 over bytes 0..251
     256  ...   manifest JSON (host only)
     ...  ...   iCE40 bitstream (0x7E 0xAA 0x99 0x7E preamble within the first 64 bytes)
@@ -36,9 +36,12 @@ import struct
 import sys
 import zlib
 from dataclasses import dataclass, asdict
+import rle
 
 MAGIC = b"FW2FPGA\0"
 FORMAT_VERSION = 1
+RLE_FORMAT_VERSION = 2
+CODEC_RLE = 1
 CONTRACT_VERSION = 1
 HEADER_LEN = 256
 HEADER_CRC_SPAN = 252
@@ -168,8 +171,8 @@ class Header:
         if check:
             if magic != MAGIC:
                 raise FormatError(f"bad magic {magic!r}; not a .fwfpga container")
-            if format_version != FORMAT_VERSION:
-                raise FormatError(f"unknown format_version {format_version} (this tool knows {FORMAT_VERSION})")
+            if format_version not in (FORMAT_VERSION, RLE_FORMAT_VERSION):
+                raise FormatError(f"unknown format_version {format_version} (this tool knows 1 and 2)")
             computed = crc32(raw[:HEADER_CRC_SPAN])
             if header_crc32 != computed:
                 raise FormatError(f"header CRC32 0x{header_crc32:08X} != computed 0x{computed:08X}")
@@ -186,10 +189,33 @@ class Header:
         d = asdict(self)
         d["bitstream_sha256"] = self.bitstream_sha256.hex()
         d["reserved"] = self.reserved.hex()
+        d["compression"] = self.compression
+        d["stored_len"] = self.stored_len
         return d
 
+    @property
+    def compression(self):
+        return "rle" if self.format_version == RLE_FORMAT_VERSION else "none"
 
-def pack(header, manifest, bitstream):
+    @property
+    def stored_len(self):
+        return struct.unpack_from("<I", self.reserved, 1)[0] if self.format_version == RLE_FORMAT_VERSION else self.bitstream_len
+
+    def check_encoding(self):
+        if self.format_version == RLE_FORMAT_VERSION:
+            if self.reserved[0] != CODEC_RLE:
+                raise FormatError(f"unknown compression codec {self.reserved[0]}")
+            if not 0 < self.stored_len <= BITSTREAM_MAX + (BITSTREAM_MAX + 127) // 128:
+                raise FormatError("stored_len outside RLE bounds")
+            if self.bitstream_len > BITSTREAM_MAX:
+                raise FormatError("RLE expanded length exceeds limit")
+            if any(self.reserved[5:]):
+                raise FormatError("reserved bytes are not zero")
+        elif any(self.reserved):
+            raise FormatError("reserved bytes are not zero")
+
+
+def pack(header, manifest, bitstream, compression="none"):
     """Header (lengths/CRCs filled here) + manifest (dict, str, bytes or None) + bitstream -> bytes."""
     if manifest is None:
         mbytes = b""
@@ -204,18 +230,36 @@ def pack(header, manifest, bitstream):
     header.bitstream_len = len(bitstream)
     header.bitstream_crc32 = crc32(bitstream)
     header.bitstream_sha256 = sha256(bitstream)
-    return header.to_bytes() + mbytes + bitstream
+    if compression not in ("none", "rle", "auto"):
+        raise FormatError(f"unknown compression {compression!r}")
+    payload = rle.encode(bitstream) if compression != "none" else bitstream
+    if compression == "auto" and len(payload) >= len(bitstream):
+        compression = "none"
+        payload = bitstream
+    if compression != "none":
+        header.format_version = RLE_FORMAT_VERSION
+        header.reserved = bytes([CODEC_RLE]) + struct.pack("<I", len(payload)) + bytes(20)
+    elif header.format_version == RLE_FORMAT_VERSION:
+        header.format_version = FORMAT_VERSION
+        header.reserved = bytes(RESERVED_LEN)
+    return header.to_bytes() + mbytes + payload
 
 
 def unpack(blob):
     """bytes -> (Header, manifest bytes, bitstream bytes). Verifies lengths, CRCs and SHA-256."""
     header = Header.from_bytes(blob)
-    expected = HEADER_LEN + header.manifest_len + header.bitstream_len
+    header.check_encoding()
+    expected = HEADER_LEN + header.manifest_len + header.stored_len
     if len(blob) != expected:
         raise FormatError(f"file is {len(blob)} bytes; header says {expected} "
-                          f"(256 + manifest {header.manifest_len} + bitstream {header.bitstream_len})")
+                          f"(256 + manifest {header.manifest_len} + stored payload {header.stored_len})")
     manifest = bytes(blob[HEADER_LEN:HEADER_LEN + header.manifest_len])
     bitstream = bytes(blob[HEADER_LEN + header.manifest_len:])
+    if header.format_version == RLE_FORMAT_VERSION:
+        try:
+            bitstream = rle.decode(bitstream, header.bitstream_len, BITSTREAM_MAX)
+        except ValueError as exc:
+            raise FormatError(str(exc)) from exc
     c = crc32(bitstream)
     if c != header.bitstream_crc32:
         raise FormatError(f"bitstream CRC32 0x{header.bitstream_crc32:08X} != computed 0x{c:08X}")
@@ -244,8 +288,6 @@ def validate(blob, size_bounds=True, min_size=BITSTREAM_MIN, max_size=BITSTREAM_
         raise FormatError("design_id 0xFFFF is reserved for kind = stock")
     if header.design_version > 999:
         raise FormatError(f"design_version {header.design_version} > 999")
-    if header.reserved != b"\0" * RESERVED_LEN:
-        raise FormatError("reserved bytes are not zero")
     if not header.name:
         raise FormatError("name is empty")
     if not header.description:
@@ -290,6 +332,7 @@ def describe(header):
         f"format/contract {header.format_version}/{header.contract_version}",
         f"manifest_len:   {header.manifest_len}",
         f"bitstream_len:  {header.bitstream_len}  crc32 0x{header.bitstream_crc32:08X}",
+        f"compression:    {header.compression} (format {header.format_version}, stored {header.stored_len} bytes)",
         f"bitstream_sha256: {header.bitstream_sha256.hex()}",
         f"header_crc32:   0x{header.header_crc32:08X}",
     ]
